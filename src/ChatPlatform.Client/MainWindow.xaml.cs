@@ -1,4 +1,4 @@
-﻿using System.Net.Http;
+using System.Net.Http;
 using System.Windows;
 using System.Windows.Controls;
 using ChatPlatform.Client.Services;
@@ -9,13 +9,39 @@ namespace ChatPlatform.Client
     public partial class MainWindow : Window
     {
         private readonly ApiClient _api;
+        private readonly ChatHubClient _hub;
 
         public MainWindow(ApiClient api)
         {
             InitializeComponent();
             _api = api;
+            _hub = new ChatHubClient(api);
 
-            Loaded += async (_, _) => await LoadGroupsAsync();
+            Chat.Initialize(api, _hub);
+
+            // Події SignalR приходять з фонового потоку, а змінювати інтерфейс можна лише з UI-потоку.
+            // Dispatcher передає виклик у потрібний потік.
+            _hub.MessageReceived += message => _ = Dispatcher.InvokeAsync(() => Chat.OnMessageReceived(message));
+
+            Loaded += async (_, _) =>
+            {
+                await LoadGroupsAsync();
+                await StartHubAsync();
+            };
+
+            Closed += async (_, _) => await _hub.DisposeAsync();
+        }
+
+        private async Task StartHubAsync()
+        {
+            try
+            {
+                await _hub.StartAsync();
+            }
+            catch (HttpRequestException)
+            {
+                StatusText.Text = "No real-time connection to the server. Restart the app after the server is up.";
+            }
         }
 
         private async void RefreshButton_Click(object sender, RoutedEventArgs e)
@@ -33,9 +59,8 @@ namespace ChatPlatform.Client
                 var groups = await _api.GetGroupsAsync();
                 GroupsList.ItemsSource = groups;
 
-                ChatPlaceholder.Text = groups.Count == 0
-                    ? "You have no groups yet"
-                    : "Select a group on the left";
+                if (groups.Count == 0)
+                    ChatPlaceholder.Text = "You have no groups yet";
             }
             catch (ApiException ex)
             {
@@ -51,12 +76,15 @@ namespace ChatPlatform.Client
             }
         }
 
-        private void GroupsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        private async void GroupsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            if (GroupsList.SelectedItem is GroupInfo group)
-            {
-                ChatPlaceholder.Text = $"Selected: {group.Name}";
-            }
+            if (GroupsList.SelectedItem is not GroupInfo group)
+                return;
+
+            ChatPlaceholder.Visibility = Visibility.Collapsed;
+            Chat.Visibility = Visibility.Visible;
+
+            await Chat.OpenGroupAsync(group);
         }
     }
 }
